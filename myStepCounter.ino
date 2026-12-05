@@ -17,10 +17,10 @@
 #define LINE Serial.printf("%s:%d \n", __FUNCTION__, __LINE__);
 
 #define CONTINUOUS  1
-#define RECORDING 	0
-#define PLAYBACK  	1
+#define RECORDING_FILTERED 	0
+#define RECORDING_RAW 	1
+#define PLAYBACK  	0
 #define LIVE        0
-#ssssssssssssssssssssssssssssssssssssssssss
 
 #define DEFAULT_VOLUME 80
 #define QUIET_VOLUME   30
@@ -32,8 +32,9 @@
 #define BACKUP4 	 "/DATA4.BKU"
 #define BACKUP5 	 "/DATA5.BKU"
 
-#define FLIGHT_LEN 2000
 
+#if RECORDING_FILTERED
+#define FLIGHT_LEN 2000
 typedef struct {
 	uint16_t	delayCount;
 	float		deltaACC;
@@ -44,9 +45,29 @@ typedef struct {
 	uint32_t 	stepsNow;
 	
 } oneEntry;
+static oneEntry flightRecorder[FLIGHT_LEN];
 
+#endif
+
+#if RECORDING_RAW
+#define FLIGHT_LEN 1000
+typedef struct {
+	uint32_t  deltaUs;
+	float	accel_m;
+	float	accel_x;
+	float	accel_y;
+	float	accel_z;
+	float	gyro_x;
+	float	gyro_y;
+	float	gyro_z;
+} oneEntry;
 
 static oneEntry flightRecorder[FLIGHT_LEN];
+#endif
+
+
+
+
 static int flightIndex = 0;
 uint32_t bytesNotSavedYet = 0;
 uint32_t bytesInFlightRecorder = 0;
@@ -715,6 +736,10 @@ void setup(void)
 	set_factoryDefaults();
 
 
+	M5.Speaker.setVolume(128);
+	M5.Speaker.tone(1500, 50);
+
+/*	
 	for (int loud = 0; loud < 255; loud += 255/4)
 	{
 		M5.Speaker.setVolume(loud);
@@ -722,7 +747,7 @@ void setup(void)
 		Serial.printf("vol = %d\n", loud);
 		delay(500);
 	}
-
+*/
 
 #if PLAYBACK
 
@@ -732,7 +757,7 @@ void setup(void)
 	
 #endif
 
-#if RECORDING
+#if RECORDING_FILTERED
 	deleteFile(SD, "/bench.dat");
 
 	rotateLogs();
@@ -841,7 +866,7 @@ void loop(void)
 	static uint32_t stepsNow;
 	
 	char msg[40];
-	float now_ACC;
+	float magACC;
 	
     static float iVelocity = 0.0;
 
@@ -856,7 +881,91 @@ void loop(void)
     // If a new value is obtained, the return value is non-zero.
 
 
-#if LIVE || RECORDING
+#if RECORDING_RAW
+	uint32_t start_time = micros();
+	
+IMU_loop:
+    auto bNewImuData = M5.Imu.update();
+    
+    if (bNewImuData)
+    {
+    		
+        // Obtain data on the current value of the IMU.
+        m5::IMU_Class::imu_data_t data = M5.Imu.getImuData();
+        
+		// bug with BMI270. accel is where gyro is and vicea versa
+		// swap now so all consumers don't have to swap.
+		
+	#ifdef BMI_270
+			auto temp = data.accel;
+			data.accel = data.gyro;
+			data.gyro = temp;
+	#endif
+        
+        drawImuStats(graphicWindow, data);
+
+		magACC = sqrt(data.accel.x * data.accel.x +
+					   data.accel.y * data.accel.y + 
+					   data.accel.z * data.accel.z);
+
+		{
+			char msg[200];
+			
+			sprintf(msg, "%08d %8.3f   %8.3f %8.3f %8.3f    %8.3f %8.3f %8.3f \n",
+				micros() - start_time,
+				magACC,
+				data.accel.x, data.accel.y, data.accel.z,
+				data.gyro.x,  data.gyro.y, data.gyro.z);
+
+			Serial.print(msg);
+			
+			flightRecorder[flightIndex].deltaUs = micros() - start_time;
+			flightRecorder[flightIndex].accel_m = magACC;
+			
+			flightRecorder[flightIndex].accel_x = data.accel.x;
+			flightRecorder[flightIndex].accel_y = data.accel.y;
+			flightRecorder[flightIndex].accel_z = data.accel.z;
+			
+			flightRecorder[flightIndex].gyro_x = data.gyro.x;
+			flightRecorder[flightIndex].gyro_y = data.gyro.y;
+			flightRecorder[flightIndex].gyro_z = data.gyro.z;
+			flightIndex++;
+			
+			if (flightIndex == FLIGHT_LEN)
+			{
+				char msg[70];
+				uint32_t k;
+
+				// NO NO NO
+				// DO NOT PLAY A TONE NEAR A SD WRITE.
+				// Doing so, causes the speaker to permanently cut volume 
+				// and setVolume is inoperative.
+				
+				/////M5.Speaker.setVolume(QUIET_VOLUME);
+				/////M5.Speaker.tone(2000, 50); 
+
+				#if 0
+					bytesNotSavedYet += hFile.write((uint8_t *) flightRecorder, sizeof(flightRecorder));
+					bytesInFlightRecorder += sizeof(flightRecorder);
+				#else
+					Serial.printf("write to sd stopped until TBD\n");
+				#endif
+				
+				// do I have to worry about packing?
+				assert( sizeof(flightRecorder) == (FLIGHT_LEN * sizeof(oneEntry)));
+				
+ 				//Serial.printf("dump recorder size = %d \n\n", bytesInFlightRecorder);
+				
+				flightIndex = 0;
+
+				/////M5.Speaker.setVolume(DEFAULT_VOLUME);
+				
+			}
+		}
+#endif
+
+
+#if LIVE || RECORDING_FILTERED
 IMU_loop:
 
     auto bNewImuData = M5.Imu.update();
@@ -878,27 +987,27 @@ IMU_loop:
         
         drawImuStats(graphicWindow, data);
 
-		now_ACC = sqrt(data.accel.x * data.accel.x +
+		magACC = sqrt(data.accel.x * data.accel.x +
 					   data.accel.y * data.accel.y + 
 					   data.accel.z * data.accel.z);
 
-		if (CONTINUOUS || now_ACC > KEEP_mpsS ) keepRecordingCtr = KEEP_CTR;
+		if (CONTINUOUS || magACC > KEEP_mpsS ) keepRecordingCtr = KEEP_CTR;
 		
 		// need two samples to make a difference.
 		static bool bFirstAcc = true;
 		if (bFirstAcc)
 		{
 			bFirstAcc = false;
-			last_ACC = now_ACC;
+			last_ACC = magACC;
 			return;	  // see you next time thru.
 		}
 
 		
-		// now_ACC is always postive, are we increasing or decreasing
+		// magACC is always postive, are we increasing or decreasing
 		
-		float deltaACC = now_ACC - last_ACC;
+		float deltaACC = magACC - last_ACC;
 		
-		last_ACC = now_ACC;
+		last_ACC = magACC;
 
 
 		
@@ -1009,7 +1118,7 @@ IMU_loop:
 	
 	if ( fgetLine(lineInput)) 
 	{
-		now_ACC = lineInput.deltaACC;
+		magACC = lineInput.deltaACC;
 		iVelocity = lineInput.iVelocity;
 		bDecide = lineInput.delayCount;
 		lpVelocity = lineInput.lpVelocity;
@@ -1018,7 +1127,7 @@ IMU_loop:
 		stepsNow = lineInput.stepsNow;
 		
 		Serial.printf("%d %8.3f %8.3f %8.3f %8.3f %c %d\n", 
-					bDecide * 20, now_ACC, iVelocity, lpVelocity, aVelocity, state, stepsNow);
+					bDecide * 20, magACC, iVelocity, lpVelocity, aVelocity, state, stepsNow);
     	
 #endif
 
@@ -1028,7 +1137,7 @@ IMU_loop:
 #endif
 
 
-#if RECORDING
+#if RECORDING_FILTERED
 		if (keepRecordingCtr)
 		{
 			Serial.printf("%04d %8.3f %8.3f %8.3f %8.3f %c %d\n", 
