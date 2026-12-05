@@ -20,6 +20,7 @@
 #define RECORDING 	0
 #define PLAYBACK  	1
 #define LIVE        0
+#ssssssssssssssssssssssssssssssssssssssssss
 
 #define DEFAULT_VOLUME 80
 #define QUIET_VOLUME   30
