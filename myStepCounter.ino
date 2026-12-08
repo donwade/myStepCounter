@@ -16,6 +16,14 @@
 
 #define LINE Serial.printf("%s:%d \n", __FUNCTION__, __LINE__);
 
+#define CONTINUOUS  1
+#define RECORDING_FILTERED 	0
+#define RECORDING_RAW 	1
+#define PLAYBACK  	0
+#define LIVE        0
+
+#define DEFAULT_VOLUME 80
+#define QUIET_VOLUME   30
 
 #define FLIGHT_LOG "/FLIGHT.LOG"
 #define BACKUP1 	 "/DATA1.BKU"
@@ -24,16 +32,89 @@
 #define BACKUP4 	 "/DATA4.BKU"
 #define BACKUP5 	 "/DATA5.BKU"
 
-#define FLIGHT_LEN 4000
+#if RECORDING_FILTERED
+#define FLIGHT_LEN 2000
 
 typedef struct {
-	bool bArmed;
+	uint16_t	delayCount;
 	float deltaACC;
-	float velocity;
+	float		iVelocity;
+	float		lpVelocity;
+	float		aVelocity;
+	char 		state;
+	uint32_t 	stepsNow;
 } oneEntry;
 
+#endif
 
+#if RECORDING_RAW
+#define FLIGHT_LEN 1000
+typedef struct {
+	uint32_t  deltaUs;
+	float	accel_m;
+	float	accel_x;
+	float	accel_y;
+	float	accel_z;
+	float	gyro_x;
+	float	gyro_y;
+	float	gyro_z;
+} oneEntry;
 static oneEntry flightRecorder[FLIGHT_LEN];
+#endif
+
+typedef class idata
+{
+	public:
+	idata()
+	{
+
+		max_accel_x = INT32_MIN ;
+		max_accel_y = INT32_MIN ;
+		max_accel_z = INT32_MIN ;
+		max_gyro_x  = INT32_MIN ;
+		max_gyro_y  = INT32_MIN ;
+		max_gyro_z  = INT32_MIN ;
+
+		min_accel_x = INT32_MAX ;
+		min_accel_y = INT32_MAX ;
+		min_accel_z = INT32_MAX ;
+		min_gyro_x  = INT32_MAX ;
+		min_gyro_y  = INT32_MAX ;
+		min_gyro_z  = INT32_MAX ;
+	};
+
+	union
+	{
+		struct {			// for display. It wants an array of numbers.
+			float accel_x;
+			float accel_y;
+			float accel_z;
+			
+			float gyro_x;
+			float gyro_y;
+			float gyro_z;
+		};
+
+		float array[6];	// display routine wants an array.
+	};
+
+
+	float max_accel_x;
+	float max_accel_y;
+	float max_accel_z;
+	float max_gyro_x;
+	float max_gyro_y;
+	float max_gyro_z;
+
+	float min_accel_x;
+	float min_accel_y;
+	float min_accel_z;
+	float min_gyro_x;
+	float min_gyro_y;
+	float min_gyro_z;
+
+};
+
 static int flightIndex = 0;
 uint32_t bytesNotSavedYet = 0;
 uint32_t bytesInFlightRecorder = 0;
@@ -133,19 +214,30 @@ static constexpr const uint32_t color_tbl[18] =
 #define BMI_270  // m5 core2
 
 #ifdef BMI_270
-static constexpr const float coefficient_tbl[3] = {  
+static constexpr const float coefficient_tbl[3] = {
 													(1.0f / 256.0f),	//scale ACCEL
-													 0.5f,				//scale GYRO 
+													 0.5f,				//scale GYRO
 													(1.0f / 1024.0f)	//scale MAGNET
 													};
 #else
-static constexpr const float coefficient_tbl[3] = {  0.5f,				//scale GYRO 
+static constexpr const float coefficient_tbl[3] = {  0.5f,				//scale GYRO
 													(1.0f / 256.0f), 	//scale ACCEL
 													(1.0f / 1024.0f)	//scale MAGNET
 													};
 
 #endif
 //--------------------------------------------------------------------------------
+template <typename T>
+class util
+{
+	public:
+	T map (T x, T in_min, T in_max, T out_min, T out_max)
+	{
+		return (x - in_min) * (out_max - out_min) / (in_max - in_min) + out_min;
+	};
+};
+//--------------------------------------------------------------------------------
+
 
 static auto &display = (M5.Display);
 static window_t graphicWindow;
@@ -157,10 +249,10 @@ static int prev_xpos[18];
 void drawBar(int32_t midLeftX, int32_t midLeftY, int32_t newAcross, int32_t oldAcross, int32_t heigth, uint32_t color)
 {
     uint32_t bgcolor = (color >> 3) & 0x1F1F1Fu;
-    
+
 	//Serial.printf("oldAcross = %d newAcross = %d\n", oldAcross, newAcross);
 
-	// oldAcross is non-zero and while new and old are on opposite sides	
+	// oldAcross is non-zero and while new and old are on opposite sides
     if (oldAcross && ((newAcross < 0) != (oldAcross < 0)))
     {
     	// zap the old bar as the new bar isn't on this side of the middle line
@@ -173,7 +265,7 @@ void drawBar(int32_t midLeftX, int32_t midLeftY, int32_t newAcross, int32_t oldA
 	// is there a difference in widths?
     if (oldAcross != newAcross)
     {
-    	// if new across is to the right of the old across..... 
+    	// if new across is to the right of the old across.....
     	// draw darkness.
         if ((newAcross > oldAcross) != (newAcross < 0)) bgcolor = color;
 
@@ -185,13 +277,13 @@ void drawBar(int32_t midLeftX, int32_t midLeftY, int32_t newAcross, int32_t oldA
 
 //--------------------------------------------------------------
 
-void drawImuStats(const window_t& r, const m5::imu_data_t& imuDirect)
+void drawImuStats(const window_t& r, idata &imuData)
 {
     int midPointX = r.win_topLeftX + r.win_width/2;  // move to horizontal center point.
     int topLeftY = r.win_topLeftY;
-        
+
     int bar_count = numSensorsInIMU * numItemsPerSensor;  //0,1,2 accel xyz  4,5,6 gyro xyz
-    int barThick = r.win_heigth/ bar_count; 
+    int barThick = r.win_heigth/ bar_count;
 
     display.startWrite();
 
@@ -203,29 +295,30 @@ void drawImuStats(const window_t& r, const m5::imu_data_t& imuDirect)
     {
         float xval;
 
-		auto coe = coefficient_tbl[barNum / 3] * r.win_width;
-		xval = imuDirect.value[barNum] * coe;
- 
+	auto coe = coefficient_tbl[barNum / 3] * r.win_width;
+	xval = imuData.array[barNum] * coe;
+	Serial.printf("xval = %.1f val=%.2f coe=%.2f\n", xval, imuData.array[barNum], coefficient_tbl[barNum / 3]);
+
 
         int newWidth = xval;
         int oldWidth = prev_xpos[barNum];
 
         int maxw = r.win_width/2 -1;
-        
+
         if (newWidth < -maxw )
         	newWidth = -maxw;
         else if (newWidth > maxw)
         	newWidth = maxw;
-        
+
 
         if (newWidth != oldWidth)
             prev_xpos[barNum] = newWidth;
 
-        drawBar(midPointX, 
-        		topLeftY + barThick * barNum, 
-        		newWidth, 
-        		oldWidth, 
-        		barThick - 1, 
+        drawBar(midPointX,
+        		topLeftY + barThick * barNum,
+        		newWidth,
+        		oldWidth,
+        		barThick - 1,
         		color_tbl[barNum]);
     }
 
@@ -240,16 +333,16 @@ void startCalibration(void)
 {
 	uint8_t waitS = 15;
  	Serial.printf("start calibration ... depth = %d of 255\n", calDepth);
- 	
-    M5.Imu.setCalibration(calDepth, 
-    					  calDepth, 
+
+    M5.Imu.setCalibration(calDepth,
+    					  calDepth,
     					  calDepth);
 
 	M5.Speaker.setVolume(30);
 
 	for (int i= 0; i < waitS; i++)
 	{
-		
+
 		M5.Speaker.tone(800, 100);
 		Serial.printf("cal %d of %d\n", i, waitS);
 		delay(900);
@@ -269,10 +362,10 @@ void startCalibration(void)
  	delay(500);
 	M5.Speaker.tone(700, 100);
 	M5.Speaker.setVolume(30);
- 	
+
  	Serial.println("cal ended");
  	delay(1000);
- 	
+
 }
 
 //-------------------------------------------------------------
@@ -284,23 +377,23 @@ void showRect(char *msg, window_t &reader)
 //-------------------------------------------------------------
 void makeWindow(window_t &win, int8_t boarder)
 {
-	display.fillRect(win.win_topLeftX, win.win_topLeftY, 
-					 win.win_width, win.win_heigth, 
+	display.fillRect(win.win_topLeftX, win.win_topLeftY,
+					 win.win_width, win.win_heigth,
 					 win.win_boarderC);
 
 	showRect("in",  win);
 
 	// boarder < 0. shrink ... > 0 grow
-	
+
 	win.win_heigth 		+= boarder * 2;
 	win.win_width 		+= boarder * 2;
 	win.win_topLeftX 	-= boarder;   // <0 = shrinking,  move in + dir
 	win.win_topLeftY 	-= boarder;
-	
+
 	showRect("out",  win);
 #if 1
-	display.fillRect(win.win_topLeftX, win.win_topLeftY, 
-					 win.win_width, win.win_heigth, 
+	display.fillRect(win.win_topLeftX, win.win_topLeftY,
+					 win.win_width, win.win_heigth,
 					 win.win_textBackgndC);
 
 #endif
@@ -318,9 +411,9 @@ void makeWindow(window_t &win, int8_t boarder)
 const uint8_t VSPACE = 2;
 uint32_t cHeight1;
 
-uint32_t  myDrawString(window_t &window, 
-						char *msg, 
-						uint32_t topX, uint32_t topY, 
+uint32_t  myDrawString(window_t &window,
+						char *msg,
+						uint32_t topX, uint32_t topY,
 						const lgfx::v1::GFXfont *font,
 						uint8_t size,
 						uint32_t fgColour, uint32_t bgColour
@@ -328,17 +421,17 @@ uint32_t  myDrawString(window_t &window,
 {
 	static uint8_t nextIndex;
 	assert ( nextIndex < 8);
-	
+
 	if (bgColour != TFT_BLACK )
 	{
 		M5_LOGW("only TFT_BLACK supported for background");
 		bgColour = TFT_BLACK;
 	}
-	
+
 	M5.Lcd.setTextColor(fgColour, bgColour);
 
 	M5.Lcd.setTextSize(size);
-	M5.Lcd.drawString(msg, topX, topY, font); 
+	M5.Lcd.drawString(msg, topX, topY, font);
 	window.tinfo[nextIndex].heigth = M5.Lcd.fontHeight(font) + VSPACE;
 	window.tinfo[nextIndex].width = M5.Lcd.textWidth(msg);
 	window.tinfo[nextIndex].topLeftX = topX;
@@ -347,26 +440,26 @@ uint32_t  myDrawString(window_t &window,
 	window.tinfo[nextIndex].tsize = size;
 	window.tinfo[nextIndex].bgColor = bgColour;
 	window.tinfo[nextIndex].fgColor = fgColour;
-	
+
 	strncpy(window.tinfo[nextIndex].msg, msg, sizeof(window.tinfo[nextIndex].msg));
 	window.tinfo[nextIndex].handle = micros();
 	display.display();
 
 	nextIndex++;
-	
+
 	return window.tinfo[nextIndex-1].handle;
 };
 
 uint32_t  myRefreshString(window_t &window, uint32_t handle, char *msg )
 {
 
-	int i; 
+	int i;
 	int cnt = sizeof(window.tinfo)/sizeof(window.tinfo[0]);
 	for (i = 0; i < cnt ; i++)
 	{
 		if (handle == window.tinfo[i].handle) break;
 	}
-	
+
 	if ( i == cnt)
 	{
 		M5_LOGE("bad handle passed in ... ignoring");
@@ -382,32 +475,32 @@ uint32_t  myRefreshString(window_t &window, uint32_t handle, char *msg )
 	{
 		// erase previous
 		M5.Lcd.setTextColor(window.tinfo[i].bgColor, window.tinfo[i].bgColor);
-	
-		M5.Lcd.drawString(window.tinfo[i].msg, 
+
+		M5.Lcd.drawString(window.tinfo[i].msg,
 						  window.tinfo[i].topLeftX, window.tinfo[i].topLeftY,
-						  window.tinfo[i].font); 
+						  window.tinfo[i].font);
 		M5_LOGD("erase old text \"%s\"", window.tinfo[i].msg);
 	}
-	
+
 	//display.display();
 	//delay(4000);
 	//M5.Lcd.setTextColor(TFT_RED, TFT_BLACK);
-	
+
 	M5.Lcd.setTextColor(window.tinfo[i].fgColor, window.tinfo[i].bgColor);
-	
+
 	M5.Lcd.drawString(msg, window.tinfo[i].topLeftX, window.tinfo[i].topLeftY,
-						 window.tinfo[i].font); 
-						 
+						 window.tinfo[i].font);
+
 	strncpy(window.tinfo[i].msg, msg, sizeof(window.tinfo[i].msg));
 
 	M5_LOGD("paint new \"%s\"", window.tinfo[i].msg);
-	
+
 	display.display();
 	return window.tinfo[i].handle;
 };
-    
 
-uint32_t hLargeTextArea; 
+
+uint32_t hLargeTextArea;
 uint32_t hSmallTextArea;
 
 #define CONTINUOUS  1
@@ -433,18 +526,18 @@ uint32_t flushRecorder(void)
 			bytesNotSavedYet += hFile.write((uint8_t *) flightRecorder, flightIndex * sizeof(oneEntry));
 			bytesInFlightRecorder += flightIndex * sizeof(oneEntry);
 		}
-		
+
 		Serial.printf("flush additional %d entries to %s\n", flightIndex, FLIGHT_LOG );
 
 		ret = bytesInFlightRecorder;
-		
+
 		bytesNotSavedYet  = 0;
 		flightIndex = 0;
 
 	}
 	else
 	{
-		Serial.println("why did I fail");		
+		Serial.println("why did I fail");
 	}
 	return ret;
 }
@@ -458,14 +551,14 @@ void powerdownSave(void)
 	return;
 #endif
 	flushRecorder();
-	
+
 	Serial.println(FG_CYAN "closing all files before shutdown" FG_DONE);
 
-	// flight recorder closed. 
+	// flight recorder closed.
 	hFile.close();
-	
+
 	rotateLogs();
-	
+
 	listDir(SD, "/", 2);
 	Serial.println("bye");
 	delay(2000);
@@ -481,18 +574,18 @@ void quickSave(void)
 	return;
 #endif
 	flushRecorder();
-	
+
 	Serial.println(FG_CYAN "closing all files before shutdown" FG_DONE);
 
-	// flight recorder closed. 
+	// flight recorder closed.
 	hFile.close();
 	rotateLogs();
-	
+
 	listDir(SD, "/", 2);
 
 	// this is not a power down.
 	// reopen the flight recorder.
-	
+
 	hFile = SD.open(FLIGHT_LOG, FILE_WRITE);
 	Serial.println ("opening for write " FLIGHT_LOG);
 	bytesInFlightRecorder = 0;
@@ -520,7 +613,7 @@ void rotateLogs(void)
 		renameFile(SD, BACKUP2, BACKUP3);
 		renameFile(SD, BACKUP1, BACKUP2);
 		renameFile(SD, FLIGHT_LOG, BACKUP1);
-	
+
 		listDir(SD, "/", 2);
 	}
 	else
@@ -536,7 +629,7 @@ void rotateLogs(void)
 void setup(void)
 {
 
-	
+
 	//esp_log_level_set("*", ESP_LOG_ERROR);	// set all components to ERROR level
 	esp_log_level_set("*", ESP_LOG_INFO);		// set all components to ERROR level
 	esp_log_level_set("wifi", ESP_LOG_WARN);	// enable WARN logs from WiFi stack
@@ -554,7 +647,7 @@ void setup(void)
 	_setup_M5();
 
 	setup_SD();
-	
+
     const char *name;
     auto imu_type = M5.Imu.getType();
 
@@ -569,7 +662,7 @@ void setup(void)
 	    	break;
 
 	    case m5::imu_mpu6050:
-	    	name = "mpu6050"; 
+	    	name = "mpu6050";
 	    	break;
 
 	    case m5::imu_mpu6886:
@@ -603,7 +696,7 @@ void setup(void)
     int32_t displayWidth = display.width();
     int32_t displayHeight = display.height();
 
-	
+
     if (displayWidth < displayHeight)
     {
         display.setRotation(display.getRotation() ^ 1);
@@ -617,16 +710,16 @@ void setup(void)
 
     int32_t graph_area_h = numSensorsInIMU * numItemsPerSensor * BAR_THICK;
     int32_t text_area_h = displayHeight - graph_area_h;
-    
+
     float fontsize = 3;
 
     //Serial.printf("graph height=%d text height = %d\n", graph_area_h, text_area_h);
-    
+
     display.setTextSize(fontsize);
 
-	
+
     topWindow =     { 0,                0, displayWidth, displayHeight, TFT_WHITE, TFT_BLACK, TFT_WHITE};
-    
+
     graphicWindow = { 0,                0, displayWidth, graph_area_h, TFT_RED, TFT_BLACK, TFT_YELLOW};
     textWindow =    { 0, graph_area_h + 1, displayWidth, text_area_h,  TFT_GREEN, TFT_BLACK, TFT_CYAN};
 
@@ -636,7 +729,7 @@ void setup(void)
 	makeWindow(graphicWindow, -5);
 	makeWindow(textWindow, -5);
 
-  					 
+
 	display.display();
 
     delay(2000);
@@ -644,8 +737,8 @@ void setup(void)
     // Read calibration values from NVS.
 
     M5_LOGW("IMU displayHeight/displayWidth type :%s", name);
-    
-	/*	
+
+/*
 	M5_LOGW("checking NVS");
     if (M5.Imu.loadOffsetFromNVS())
     {
@@ -659,28 +752,28 @@ void setup(void)
 */
 
 
-	
+
 	M5.Lcd.setTextSize(2);
-	
+
     //https://doc-tft-espi.readthedocs.io/tft_espi/colors/
 	M5.Lcd.setTextColor(TFT_GREEN, TFT_BLACK);
-	
+
 	// https://doc-tft-espi.readthedocs.io/tft_espi/datums/
  	M5.Lcd.setTextDatum(TC_DATUM);  // center on X
 
-	hLargeTextArea = myDrawString(textWindow, "GO!", 
-								textWindow.win_width/2, textWindow.win_topLeftY, 
+	hLargeTextArea = myDrawString(textWindow, "GO!",
+								textWindow.win_width/2, textWindow.win_topLeftY,
 								BIG_FONT, 2,
-								TFT_YELLOW, TFT_BLACK); 
+								TFT_YELLOW, TFT_BLACK);
 
 	M5.Lcd.setTextSize(1);
-	hSmallTextArea = myDrawString(textWindow, "ok", 
-								textWindow.win_width/2, textWindow.win_topLeftY + textWindow.win_heigth *8/10, 
+	hSmallTextArea = myDrawString(textWindow, "ok",
+								textWindow.win_width/2, textWindow.win_topLeftY + textWindow.win_heigth *8/10,
 								STATS_FONT, 1,
-								TFT_YELLOW, TFT_BLACK); 
+								TFT_YELLOW, TFT_BLACK);
 
 	setup_onPwrDn();
-	
+
 	set_factoryDefaults();
 
 	M5.Speaker.setVolume(20);
@@ -690,7 +783,7 @@ void setup(void)
 	hFile = SD.open(FLIGHT_LOG, FILE_READ);
 	Serial.printf(FG_YELLOW "MODE : Playback  FILE=%s\n" FG_DONE, FLIGHT_LOG);
 	freadOneBlock();
-	
+
 #endif
 
 #if RECORDING
@@ -698,11 +791,11 @@ void setup(void)
 
 	rotateLogs();
 
-	
+
 	hFile = SD.open(FLIGHT_LOG, FILE_WRITE);
 	Serial.println ("opening for write " FLIGHT_LOG);
 	bytesInFlightRecorder = 0;
-	
+
 	setLongPressCB(powerdownSave);
 
 	setShortPressCB(startCalibration);
@@ -727,7 +820,7 @@ uint32_t freadOneBlock()
 	totalNumberEntries = hFile.size();	// number of bytes.
 	totalNumberEntries /= sizeof(oneEntry);
 
-	
+
 	int32_t bytesRead = hFile.read((uint8_t *) flightRecorder, FLIGHT_LEN * sizeof(oneEntry));
 
 	if (bytesRead < 0)
@@ -737,10 +830,10 @@ uint32_t freadOneBlock()
 	}
 
 	totalNumRecordsLoaded = bytesRead/sizeof(oneEntry);
-	
+
 	Serial.printf("%s: bytes read %d, records found %d\n", __FUNCTION__, bytesRead, totalNumRecordsLoaded);
 	delay(10000);
-	
+
 	currentReadRecordNum = 0;
 	return totalNumRecordsLoaded;
 }
@@ -762,7 +855,7 @@ bool fgetLine(oneEntry &input)
 bool freadLine(char *dest, uint32_t len)
 {
 
-	if ( hFile.available()) 
+	if ( hFile.available())
 	{
 		String data;
 		data = hFile.readStringUntil('\n');
@@ -771,6 +864,59 @@ bool freadLine(char *dest, uint32_t len)
 		return true;
 	}
 	return false;
+}
+
+//-----------------------------------------------------
+
+bool getImuData(idata &ret)
+{
+	auto bNewImuData = M5.Imu.update();
+	util<float> helper;
+
+	if (bNewImuData)
+	{
+
+		// Obtain data on the current value of the IMU.
+		m5::IMU_Class::imu_data_t hw = M5.Imu.getImuData();
+
+		// bug with BMI270. accel is where gyro is and vicea versa
+		// swap now so all consumers don't have to swap.
+
+#ifdef BMI_270
+			auto temp = hw.accel;
+			hw.accel = hw.gyro;
+			hw.gyro = temp;
+
+			ret.accel_x = hw.accel.x;
+			ret.accel_y = hw.accel.y;
+			ret.accel_z = hw.accel.z;
+
+			ret.max_accel_x = max(ret.max_accel_x, hw.accel.x);
+			ret.max_accel_y = max(ret.max_accel_y, hw.accel.y);
+			ret.max_accel_z = max(ret.max_accel_z, hw.accel.z);
+
+			ret.min_accel_x = min(ret.min_accel_x, hw.accel.x);
+			ret.min_accel_y = min(ret.min_accel_y, hw.accel.y);
+			ret.min_accel_z = min(ret.min_accel_z, hw.accel.z);
+
+			//ret.accel_x = helper.map(hw.accel.x, ret.min_accel_x, ret.max_accel_x, 0.0, 100.0);
+			//ret.accel_y = helper.map(hw.accel.y, ret.min_accel_y, ret.max_accel_y, 0.0, 100.0);
+			//ret.accel_z = helper.map(hw.accel.z, ret.min_accel_z, ret.max_accel_z, 0.0, 100.0);
+
+			//ret.accel_y = hw.accel.y;
+			//ret.accel_z = hw.accel.z;
+
+			ret.gyro_x = hw.gyro.x;
+			ret.gyro_y = hw.gyro.y;
+			ret.gyro_z = hw.gyro.z;
+
+			return true;
+	}
+	else
+	{
+		return false;
+	}
+#endif
 }
 
 //-----------------------------------------------------
@@ -788,61 +934,139 @@ void loop(void)
 
 	static float peakAnyPlus  = 20;   // typical  plus hard hits go up to 1000
 	static float peakAnyMinus = -20;  // typical  minus
-	
+
 	static float peakMagPlus  =  0;
 	static float peakMagMinus =  99999;
 
 	bool bDecide = false;
-	
+
 	//readPowerButton();
 	loop_onPwrDn();
-	
+
 	uint32_t stepsNow = getStepsTaken();
-	
+
 	char msg[40];
 	float now_ACC;
-	
+
     static float velocity = 0.0;
 
     // if accel below X keep recording next N samples
     #define KEEP_mpsS 15   // meters per second per second
-    #define KEEP_CTR 300   // keep next N samples after accel goes quiet.		
+    #define KEEP_CTR 300   // keep next N samples after accel goes quiet.
     static uint8_t keepRecordingCtr = 0;
-    
+
 	_loop_ota();
 
     // To update the IMU value, use M5.Imu.update.
     // If a new value is obtained, the return value is non-zero.
 
 
-#if LIVE || RECORDING
+#if RECORDING_RAW
+	uint32_t start_time = micros();
+
+IMU_loop:
+	static idata someData;
+	float magACC;
+
+    if (getImuData(someData))
+   	{
+        drawImuStats(graphicWindow, someData);
+
+		magACC = sqrt(someData.accel_x * someData.accel_x +
+					  someData.accel_y * someData.accel_y +
+					  someData.accel_z * someData.accel_z);
+
+		{
+			char msg[200];
+/*
+			sprintf(msg, "%8d %8d %8d %8d  -  %8d %8d %8d \n",
+				micros() - start_time,
+				someData.accel_x, someData.accel_y, someData.accel_z,
+				someData.gyro_x,  someData.gyro_y, someData.gyro_z);
+*/
+
+			sprintf(msg, "%6d x=[ %.1f %.1f %.1f ] y=[ %.1f %.1f %.1f ] z=[ %.1f %.1f %.1f ]\n",
+				micros() - start_time,
+				someData.min_accel_x, someData.accel_x, someData.max_accel_x,
+				someData.min_accel_y, someData.accel_y, someData.max_accel_y,
+				someData.min_accel_z, someData.accel_z, someData.max_accel_z);
+
+			Serial.print(msg);
+
+			flightRecorder[flightIndex].deltaUs = micros() - start_time;
+			flightRecorder[flightIndex].accel_m = magACC;
+
+			flightRecorder[flightIndex].accel_x = someData.accel_x;
+			flightRecorder[flightIndex].accel_y = someData.accel_y;
+			flightRecorder[flightIndex].accel_z = someData.accel_z;
+
+			flightRecorder[flightIndex].gyro_x = someData.gyro_x;
+			flightRecorder[flightIndex].gyro_y = someData.gyro_y;
+			flightRecorder[flightIndex].gyro_z = someData.gyro_z;
+			flightIndex++;
+
+			if (flightIndex == FLIGHT_LEN)
+			{
+				char msg[70];
+				uint32_t k;
+
+				// NO NO NO
+				// DO NOT PLAY A TONE NEAR A SD WRITE.
+				// Doing so, causes the speaker to permanently cut volume
+				// and setVolume is inoperative.
+
+				/////M5.Speaker.setVolume(QUIET_VOLUME);
+				/////M5.Speaker.tone(2000, 50);
+
+				#if 0
+					bytesNotSavedYet += hFile.write((uint8_t *) flightRecorder, sizeof(flightRecorder));
+					bytesInFlightRecorder += sizeof(flightRecorder);
+				#else
+					Serial.printf("write to sd stopped until TBD\n");
+				#endif
+
+				// do I have to worry about packing?
+				assert( sizeof(flightRecorder) == (FLIGHT_LEN * sizeof(oneEntry)));
+
+ 				//Serial.printf("dump recorder size = %d \n\n", bytesInFlightRecorder);
+
+				flightIndex = 0;
+
+				/////M5.Speaker.setVolume(DEFAULT_VOLUME);
+
+			}
+		}
+#endif
+
+
+#if LIVE || RECORDING_FILTERED
 IMU_loop:
 
     auto bNewImuData = M5.Imu.update();
-    
+
     if (bNewImuData)
     {
-    		
+
         // Obtain data on the current value of the IMU.
         m5::IMU_Class::imu_data_t data = M5.Imu.getImuData();
-        
+
 		// bug with BMI270. accel is where gyro is and vicea versa
 		// swap now so all consumers don't have to swap.
-		
+
 		#ifdef BMI_270
 			auto temp = data.accel;
 			data.accel = data.gyro;
 			data.gyro = temp;
         #endif
-        
+
         drawImuStats(graphicWindow, data);
 
 		now_ACC = sqrt(data.accel.x * data.accel.x +
-					   data.accel.y * data.accel.y + 
+					   data.accel.y * data.accel.y +
 					   data.accel.z * data.accel.z);
 
 		if (CONTINUOUS || now_ACC > KEEP_mpsS ) keepRecordingCtr = KEEP_CTR;
-		
+
 		// need two samples to make a difference.
 		static bool bFirstAcc = true;
 		if (bFirstAcc)
@@ -852,17 +1076,17 @@ IMU_loop:
 			return;	  // see you next time thru.
 		}
 
-		
+
 		// now_ACC is always postive, are we increasing or decreasing
-		
+
 		float deltaACC = now_ACC - last_ACC;
-		
+
 		last_ACC = now_ACC;
-		
+
 		// velocity will always be positive because we cannot determine direction
 		// from an absolute accel value.
 
-		// sometimes it goes a tenth of a point below zero. 
+		// sometimes it goes a tenth of a point below zero.
 		velocity += deltaACC; // dont use time as per integration, doesnt work;
 
 		static bool bArmed;
@@ -885,8 +1109,8 @@ IMU_loop:
 
 #if PLAYBACK
 	oneEntry lineInput;
-	
-	if ( fgetLine(lineInput)) 
+
+	if ( fgetLine(lineInput))
 	{
 
 
@@ -895,7 +1119,7 @@ IMU_loop:
 		bDecide = lineInput.bArmed;
 
 		Serial.printf("%5d %d %8.3f %8.3f \n", ++lineCtr, bDecide, now_ACC, velocity);
-    	
+
 #endif
 
         float lpValACC;
@@ -905,57 +1129,57 @@ IMU_loop:
 
 #if LIVE
         oldTime = micros();
-        
+
 #endif
 
 
 		// rolling history
 		memcpy (&historyMag[0], &historyMag[1], (HIST_LEN) * sizeof(historyMag[0]));
-		
+
 		  historyMag[HIST_LEN-1] = now_ACC;
 
-#if RECORDING
+#if RECORDING_FILTERED
 
 		if (keepRecordingCtr)
 		{
 			keepRecordingCtr--;
-			
+
 			flightRecorder[flightIndex].bArmed = bArmed;
 			flightRecorder[flightIndex].deltaACC = deltaACC;
 			flightRecorder[flightIndex++].velocity = velocity;
-			
-			
+
+
 			if (flightIndex == FLIGHT_LEN)
 			{
 				char msg[70];
 				uint32_t k;
 				M5.Speaker.setVolume(50);
 
-				Serial.println("dump flight recorder to SD"); 
+				Serial.println("dump flight recorder to SD");
 
-				M5.Speaker.tone(2000, 50); 
-				
+				M5.Speaker.tone(2000, 50);
+
 				bytesNotSavedYet += hFile.write((uint8_t *) flightRecorder, sizeof(flightRecorder));
 				bytesInFlightRecorder += sizeof(flightRecorder);
 
 				// do I have to worry about packing?
 				assert( sizeof(flightRecorder) == (FLIGHT_LEN * sizeof(oneEntry)));
-				
+
 				Serial.printf("flight recorder size = %d \n\n", bytesInFlightRecorder);
-				
+
 				flightIndex = 0;
 
 				M5.Speaker.setVolume(20);
-				
+
 			}
 		}
 #endif
-		
+
 
 
 		//----------------------------------------------------------
 
-		// force display update ever 250mS
+		// force display small area update every 250mS
 		static uint32_t dispTime;
 		if (dispTime < millis())
 		{
@@ -963,8 +1187,8 @@ IMU_loop:
 			sprintf(msg, "%d=%d%% %s %d", M5.Power.getBatteryVoltage(), M5.Power.getBatteryVoltage()*100/4170, activity2string(lastAction), stepsNow);
 			myRefreshString(textWindow, hSmallTextArea, msg);
         }
-		
-		
+
+		// update steps in large window.
 		if (lastNumSteps != stepsNow)
 		{
 			lastNumSteps = stepsNow;
@@ -973,11 +1197,12 @@ IMU_loop:
 			myRefreshString(textWindow, hSmallTextArea, msg);
 		}
 
+/*
 		uint16_t actionNow = getActivity();
 		if (lastAction != actionNow)
 		{
-		
-			if (actionNow == 0) 
+
+			if (actionNow == 0)
 			{
 				keptSteps = lastNumSteps;
 				resetStepCtr();
@@ -990,9 +1215,10 @@ IMU_loop:
 			myRefreshString(textWindow, hSmallTextArea, msg);
 
 			sprintf(msg, "%d", keptSteps);
-			myRefreshString(textWindow,hLargeTextArea, msg); 
+			myRefreshString(textWindow,hLargeTextArea, msg);
 		}
-	
+*/
+
         ++imuNumReads;
     }
 
@@ -1002,7 +1228,7 @@ IMU_loop:
     	Serial.printf("end of data\n");
     	delay(-1);
     }
-#endif 
+#endif
 
 }
 
