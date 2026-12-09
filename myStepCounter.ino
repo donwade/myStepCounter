@@ -51,13 +51,13 @@ typedef struct {
 #define FLIGHT_LEN 1000
 typedef struct {
 	uint32_t  deltaUs;
-	float	accel_m;
-	float	accel_x;
-	float	accel_y;
-	float	accel_z;
-	float	gyro_x;
-	float	gyro_y;
-	float	gyro_z;
+	int32_t	accel_m;
+	int32_t	accel_x;
+	int32_t	accel_y;
+	int32_t	accel_z;
+	int32_t	gyro_x;
+	int32_t	gyro_y;
+	int32_t	gyro_z;
 } oneEntry;
 static oneEntry flightRecorder[FLIGHT_LEN];
 #endif
@@ -68,53 +68,49 @@ typedef class idata
 	idata()
 	{
 
-		max_accel_x = INT32_MIN ;
-		max_accel_y = INT32_MIN ;
-		max_accel_z = INT32_MIN ;
-		max_gyro_x  = INT32_MIN ;
-		max_gyro_y  = INT32_MIN ;
-		max_gyro_z  = INT32_MIN ;
+		max_accel_x = INT16_MIN ;
+		max_accel_y = INT16_MIN ;
+		max_accel_z = INT16_MIN ;
+		max_gyro_x  = INT16_MIN ;
+		max_gyro_y  = INT16_MIN ;
+		max_gyro_z  = INT16_MIN ;
 
-		min_accel_x = INT32_MAX ;
-		min_accel_y = INT32_MAX ;
-		min_accel_z = INT32_MAX ;
-		min_gyro_x  = INT32_MAX ;
-		min_gyro_y  = INT32_MAX ;
-		min_gyro_z  = INT32_MAX ;
+		min_accel_x = INT16_MAX ;
+		min_accel_y = INT16_MAX ;
+		min_accel_z = INT16_MAX ;
+		min_gyro_x  = INT16_MAX ;
+		min_gyro_y  = INT16_MAX ;
+		min_gyro_z  = INT16_MAX ;
 	};
 
 	union
 	{
 		struct {			// for display. It wants an fArray of numbers.
-			float accel_x;
-			float accel_y;
-			float accel_z;
+			int16_t daccel_x;
+			int16_t accel_y;
+			int16_t accel_z;
 			
-			float gyro_x;
-			float gyro_y;
-			float gyro_z;
+			int16_t gyro_x;
+			int16_t gyro_y;
+			int16_t gyro_z;
 		};
 
-		float fArray[6];	// display routine wants an fArray.
+		int16_t iArray[6];	// display routine wants an fArray.
 	};
 
-	struct {
-		int16_t iArray[6];
-	};
+	int16_t max_accel_x;
+	int16_t max_accel_y;
+	int16_t max_accel_z;
+	int16_t max_gyro_x;
+	int16_t max_gyro_y;
+	int16_t max_gyro_z;
 
-	float max_accel_x;
-	float max_accel_y;
-	float max_accel_z;
-	float max_gyro_x;
-	float max_gyro_y;
-	float max_gyro_z;
-
-	float min_accel_x;
-	float min_accel_y;
-	float min_accel_z;
-	float min_gyro_x;
-	float min_gyro_y;
-	float min_gyro_z;
+	int16_t min_accel_x;
+	int16_t min_accel_y;
+	int16_t min_accel_z;
+	int16_t min_gyro_x;
+	int16_t min_gyro_y;
+	int16_t min_gyro_z;
 
 };
 
@@ -219,10 +215,13 @@ static constexpr const uint32_t color_tbl[18] =
 #define BMI_270 1  // m5 core2
 
 #if BMI_270
+// max range is 32000 in theory. Never seen it. Make it more sensitive
+#define SENSITIVIY 6.0
+
 static constexpr const float coefficient_tbl[3] = {
-													(1.0f / 256.0f),	//scale ACCEL
-													 0.5f,				//scale GYRO
-													(1.0f / 1024.0f)	//scale MAGNET
+													SENSITIVIY / (float)INT16_MAX,	//scale ACCEL
+													SENSITIVIY / (float)INT16_MAX,	//scale GYRO
+													SENSITIVIY / 1024.0f	//scale MAGNET
 													};
 #else
 static constexpr const float coefficient_tbl[3] = {  0.5f,				//scale GYRO
@@ -300,11 +299,11 @@ void drawImuStats(const window_t& r, idata &imuData)
     {
         float xval;
 
-	auto coe = coefficient_tbl[barNum / 3] * r.win_width;
-	xval = imuData.fArray[barNum] * coe;
+		float  coe = coefficient_tbl[barNum / 3] * r.win_width;
+		xval = (float)imuData.iArray[barNum] * coe;
 
-	// unclipped values
-	//Serial.printf("xval = %.1f(+/- %d) val=%.2f coe=%.2f\n", xval, r.win_width/2, imuData.array[barNum], coefficient_tbl[barNum / 3]);
+		// unclipped values
+		//Serial.printf("xval = %.1f(+/- %d) val=%.2f coe=%.2f\n", xval, r.win_width/2, imuData.array[barNum], coefficient_tbl[barNum / 3]);
 
 
         int newWidth = xval;
@@ -928,18 +927,18 @@ bool getImuData(idata &ret)
 		// bug with BMI270. accel is where gyro is and vicea versa
 		// swap now so all consumers don't have to swap.
 
-#ifdef BMI_270
+#if BMI_270
 			auto temp = hw.accel;
 			hw.accel = hw.gyro;
 			hw.gyro = temp;
 
 #if 0		    
 			hw.accel.x =0;
-			hw.accel.y =0;
-			hw.accel.z =0;
-			hw.gyro.x =0;
-			hw.gyro.y =0;
-			hw.gyro.z =0;
+			hw.accel.y =1;
+			hw.accel.z =2;
+			hw.gyro.x =3;
+			hw.gyro.y =4;
+			hw.gyro.z =5;
 #endif
 			if (warmup)		// toss early samples
 			{
@@ -947,39 +946,75 @@ bool getImuData(idata &ret)
 				return false;
 			}
 
+			// hw accel in 3..5
+			ret.iArray[0] = M5.Imu.getRawData(3);
+			ret.iArray[1] = M5.Imu.getRawData(4);
+			ret.iArray[2] = M5.Imu.getRawData(5);
+
+			// hw gyro  in 0..2
+			ret.iArray[3] = M5.Imu.getRawData(0);
+			ret.iArray[4] = M5.Imu.getRawData(1);
+			ret.iArray[5] = M5.Imu.getRawData(2);
+
+			/*
 			for (int i = 0; i < 6; i++)
 			{
-				ret.iArray[i] = M5.Imu.getRawData(i);
-			}
+ 				ret.iArray[i] = (i>2) ? 55 + i : 90 + i;
+ 			}
+			*/
+			
 			char msg[200];
+/*			
+			
 			sprintf(msg, "RAW = %5d %5d %5d %5d %5d %5d\n", ret.iArray[0], ret.iArray[1], ret.iArray[2], ret.iArray[3], ret.iArray[4], ret.iArray[5]);
 			Serial.printf("%s", msg);
-			
-			// seems to be +/- 1024 
-			ret.accel_x = hw.accel.x;
-			ret.accel_y = hw.accel.y;
-			ret.accel_z = hw.accel.z;
 
-			ret.max_accel_x = max(ret.max_accel_x, hw.accel.x);
-			ret.max_accel_y = max(ret.max_accel_y, hw.accel.y);
-			ret.max_accel_z = max(ret.max_accel_z, hw.accel.z);
+			sprintf(msg, "A1  x=[ %5d %5d %5d ] y=[ %5d %5d %5d ] z=[ %5d %5d %5d ] \n", 
+				ret.min_accel_x, ret.daccel_x, ret.max_accel_x,
+				ret.min_accel_y, ret.accel_y, ret.max_accel_y,
+				ret.min_accel_z, ret.accel_z, ret.max_accel_z);
+				
+			Serial.printf("%s", msg);
 
-			ret.min_accel_x = min(ret.min_accel_x, hw.accel.x);
-			ret.min_accel_y = min(ret.min_accel_y, hw.accel.y);
-			ret.min_accel_z = min(ret.min_accel_z, hw.accel.z);
+			sprintf(msg, "G1  x=[ %5d %5d %5d ] y=[ %5d %5d %5d ] z=[ %5d %5d %5d ] \n", 
+				ret.min_gyro_x, ret.gyro_x, ret.max_gyro_x,
+				ret.min_gyro_y, ret.gyro_y, ret.max_gyro_y,
+				ret.min_gyro_z, ret.gyro_z, ret.max_gyro_z);
+			Serial.printf("%s", msg);
+*/
+
+			ret.max_accel_x = max(ret.max_accel_x, ret.daccel_x);
+			ret.max_accel_y = max(ret.max_accel_y, ret.accel_y);
+			ret.max_accel_z = max(ret.max_accel_z, ret.accel_z);
+
+			ret.min_accel_x = min(ret.min_accel_x, ret.daccel_x);
+			ret.min_accel_y = min(ret.min_accel_y, ret.accel_y);
+			ret.min_accel_z = min(ret.min_accel_z, ret.accel_z);
 
 
-			ret.max_gyro_x = max(ret.max_gyro_x, hw.gyro.x);
-			ret.max_gyro_y = max(ret.max_gyro_y, hw.gyro.y);
-			ret.max_gyro_z = max(ret.max_gyro_z, hw.gyro.z);
+			ret.max_gyro_x = max(ret.max_gyro_x, ret.gyro_x);
+			ret.max_gyro_y = max(ret.max_gyro_y, ret.gyro_y);
+			ret.max_gyro_z = max(ret.max_gyro_z, ret.gyro_z);
 
-			ret.min_gyro_x = min(ret.min_gyro_x, hw.gyro.x);
-			ret.min_gyro_y = min(ret.min_gyro_y, hw.gyro.y);
-			ret.min_gyro_z = min(ret.min_gyro_z, hw.gyro.z);
+			ret.min_gyro_x = min(ret.min_gyro_x, ret.gyro_x);
+			ret.min_gyro_y = min(ret.min_gyro_y, ret.gyro_y);
+			ret.min_gyro_z = min(ret.min_gyro_z, ret.gyro_z);
+/*
+			sprintf(msg, "A1  x=[ %5d %5d %5d ] y=[ %5d %5d %5d ] z=[ %5d %5d %5d ] \n", 
+				ret.min_accel_x, ret.daccel_x, ret.max_accel_x,
+				ret.min_accel_y, ret.accel_y, ret.max_accel_y,
+				ret.min_accel_z, ret.accel_z, ret.max_accel_z);
+				
+			Serial.printf("%s", msg);
 
-			ret.gyro_x = hw.gyro.x;
-			ret.gyro_y = hw.gyro.y;
-			ret.gyro_z = hw.gyro.z;
+			sprintf(msg, "G1  x=[ %5d %5d %5d ] y=[ %5d %5d %5d ] z=[ %5d %5d %5d ] \n", 
+				ret.min_gyro_x, ret.gyro_x, ret.max_gyro_x,
+				ret.min_gyro_y, ret.gyro_y, ret.max_gyro_y,
+				ret.min_gyro_z, ret.gyro_z, ret.max_gyro_z);
+			Serial.printf("%s", msg);
+
+			delay(1000);
+*/
 
 			return true;
 	}
@@ -1043,7 +1078,7 @@ IMU_loop:
    	{
         drawImuStats(graphicWindow, someData);
 
-		magACC = sqrt(someData.accel_x * someData.accel_x +
+		magACC = sqrt(someData.daccel_x * someData.daccel_x +
 					  someData.accel_y * someData.accel_y +
 					  someData.accel_z * someData.accel_z);
 
@@ -1057,15 +1092,15 @@ IMU_loop:
 */
 			uint32_t diffTime = micros() - start_time;
 			
-			sprintf(msg, "ACCEL %6d x=[ %.2f %.2f %.2f ] y=[ %.2f %.2f %.2f ] z=[ %.2f %.2f %.2f ]\n",
+			sprintf(msg, "ACCEL  %6d x=[ %5d %5d %5d ] y=[ %5d %5d %5d ] z=[ %5d %5d %5d ]\n",
 				diffTime,
-				someData.min_accel_x, someData.accel_x, someData.max_accel_x,
+				someData.min_accel_x, someData.daccel_x, someData.max_accel_x,
 				someData.min_accel_y, someData.accel_y, someData.max_accel_y,
 				someData.min_accel_z, someData.accel_z, someData.max_accel_z);
 
 			Serial.print(msg);
 
-			sprintf(msg, "GYRO  %6d X=[ %.2f %.2f %.2f ] Y=[ %.2f %.2f %.2f ] Z=[ %.2f %.2f %.2f ]\n\n",
+			sprintf(msg, "GYRO   %6d X=[ %5d %5d %5d ] Y=[ %5d %5d %5d ] Z=[ %5d %5d %5d ]\n\n",
 				diffTime,
 				someData.min_gyro_x, someData.gyro_x, someData.max_gyro_x,
 				someData.min_gyro_y, someData.gyro_y, someData.max_gyro_y,
@@ -1075,7 +1110,7 @@ IMU_loop:
 			flightRecorder[flightIndex].deltaUs = micros() - start_time;
 			flightRecorder[flightIndex].accel_m = magACC;
 
-			flightRecorder[flightIndex].accel_x = someData.accel_x;
+			flightRecorder[flightIndex].accel_x = someData.daccel_x;
 			flightRecorder[flightIndex].accel_y = someData.accel_y;
 			flightRecorder[flightIndex].accel_z = someData.accel_z;
 
