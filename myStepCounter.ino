@@ -8,7 +8,7 @@
 #include <_OTAUpload.h>
 #include <_onPowerDn.h>
 
-//#include "LowPassFilterIf.h"
+#include "LowPassFilterIf.h"
 #include "stepConfig.h"
 #include "sd-logger.h"
 #include "pretty.h"
@@ -85,7 +85,7 @@ typedef class idata
 
 	union
 	{
-		struct {			// for display. It wants an array of numbers.
+		struct {			// for display. It wants an fArray of numbers.
 			float accel_x;
 			float accel_y;
 			float accel_z;
@@ -95,9 +95,12 @@ typedef class idata
 			float gyro_z;
 		};
 
-		float array[6];	// display routine wants an array.
+		float fArray[6];	// display routine wants an fArray.
 	};
 
+	struct {
+		int16_t iArray[6];
+	};
 
 	float max_accel_x;
 	float max_accel_y;
@@ -211,9 +214,11 @@ static constexpr const uint32_t color_tbl[18] =
     0xFF00CCu, 0x00FFCCu, 0x0000FFu,
 };
 
-#define BMI_270  // m5 core2
+//--------------------------------------------------------------------------------
 
-#ifdef BMI_270
+#define BMI_270 1  // m5 core2
+
+#if BMI_270
 static constexpr const float coefficient_tbl[3] = {
 													(1.0f / 256.0f),	//scale ACCEL
 													 0.5f,				//scale GYRO
@@ -296,8 +301,10 @@ void drawImuStats(const window_t& r, idata &imuData)
         float xval;
 
 	auto coe = coefficient_tbl[barNum / 3] * r.win_width;
-	xval = imuData.array[barNum] * coe;
-	Serial.printf("xval = %.1f val=%.2f coe=%.2f\n", xval, imuData.array[barNum], coefficient_tbl[barNum / 3]);
+	xval = imuData.fArray[barNum] * coe;
+
+	// unclipped values
+	//Serial.printf("xval = %.1f(+/- %d) val=%.2f coe=%.2f\n", xval, r.win_width/2, imuData.array[barNum], coefficient_tbl[barNum / 3]);
 
 
         int newWidth = xval;
@@ -305,6 +312,7 @@ void drawImuStats(const window_t& r, idata &imuData)
 
         int maxw = r.win_width/2 -1;
 
+		// clip raw data to display width
         if (newWidth < -maxw )
         	newWidth = -maxw;
         else if (newWidth > maxw)
@@ -866,13 +874,51 @@ bool freadLine(char *dest, uint32_t len)
 	return false;
 }
 
-//-----------------------------------------------------
+//-----------------------------------------------
+/*
+	The device integrates
+? 16 bit digital, triaxial accelerometer with ±2g/±4g/±8g/±16g range
+? 16 bit digital, triaxial gyroscope with ±125dps/±250dps/±500dps/±1000dps/±2000dps range
+in a compact standard size LGA mold package, 14 pins, footprint 2.5x3.0mm², height 0.83mm
+Key features
+? Output data rates (ODR): 25 Hz … 6.4 kHz (gyroscope) and 0.78 Hz … 1.6 kHz (accelerometer)
+? Programmable low-pass filter (accelerometer | gyroscope): bandwidth 5.5 | 11 … 740 | 751 Hz
+? Wide power supply range: Analog VDD 1.71V … 3.6V and independent VDDIO 1.2V…3.6V
+? Low current consumption: typ. 685 µA (in full ODR and aliasing free operation)
+? Performance mode for gyroscope to minimize noise level: typ. < 7 mdps /vHz.
+? Built-in power management unit (PMU) for advanced power management and low power m------
+
+In an Inertial Measurement Unit (IMU), DPS stands for degrees per second (°/s), 
+which is the standard unit used by the internal gyroscope to measure angular velocity 
+(how fast an object is rotating around an axis).
+
+How It Appears in IMU Specs
+
+• Full-Scale Range (e.g., ±250 dps to ±2000 dps). 
+  Defines the maximum rotational speed the gyroscope can measure before the signal clips or saturates. 
+  Lower ranges (like ±250 dps) are ideal for slow, precise movements, 
+  while higher ranges (like ±2000 dps or ±4000 dps) are needed for fast-spinning applications like racing drones or sports analytics.
+  
+• Sensitivity (dps/LSB). 
+	Indicates how many degrees per second correspond to one step (Least Significant Bit)
+	in the sensor's digital output. 
+	A smaller dps/LSB value means higher resolution for detecting tiny rotational changes.
+
+one lsb count = x degrees/s
+RFS2000 16.384
+RFS1000 32.768
+RFS500  65.536
+RFS250 131.072
+RFS125 262.144
+
+*/
 
 bool getImuData(idata &ret)
 {
 	auto bNewImuData = M5.Imu.update();
 	util<float> helper;
-
+	static uint8_t warmup = 100;
+	
 	if (bNewImuData)
 	{
 
@@ -887,6 +933,29 @@ bool getImuData(idata &ret)
 			hw.accel = hw.gyro;
 			hw.gyro = temp;
 
+#if 0		    
+			hw.accel.x =0;
+			hw.accel.y =0;
+			hw.accel.z =0;
+			hw.gyro.x =0;
+			hw.gyro.y =0;
+			hw.gyro.z =0;
+#endif
+			if (warmup)		// toss early samples
+			{
+				warmup--;
+				return false;
+			}
+
+			for (int i = 0; i < 6; i++)
+			{
+				ret.iArray[i] = M5.Imu.getRawData(i);
+			}
+			char msg[200];
+			sprintf(msg, "RAW = %5d %5d %5d %5d %5d %5d\n", ret.iArray[0], ret.iArray[1], ret.iArray[2], ret.iArray[3], ret.iArray[4], ret.iArray[5]);
+			Serial.printf("%s", msg);
+			
+			// seems to be +/- 1024 
 			ret.accel_x = hw.accel.x;
 			ret.accel_y = hw.accel.y;
 			ret.accel_z = hw.accel.z;
@@ -899,12 +968,14 @@ bool getImuData(idata &ret)
 			ret.min_accel_y = min(ret.min_accel_y, hw.accel.y);
 			ret.min_accel_z = min(ret.min_accel_z, hw.accel.z);
 
-			//ret.accel_x = helper.map(hw.accel.x, ret.min_accel_x, ret.max_accel_x, 0.0, 100.0);
-			//ret.accel_y = helper.map(hw.accel.y, ret.min_accel_y, ret.max_accel_y, 0.0, 100.0);
-			//ret.accel_z = helper.map(hw.accel.z, ret.min_accel_z, ret.max_accel_z, 0.0, 100.0);
 
-			//ret.accel_y = hw.accel.y;
-			//ret.accel_z = hw.accel.z;
+			ret.max_gyro_x = max(ret.max_gyro_x, hw.gyro.x);
+			ret.max_gyro_y = max(ret.max_gyro_y, hw.gyro.y);
+			ret.max_gyro_z = max(ret.max_gyro_z, hw.gyro.z);
+
+			ret.min_gyro_x = min(ret.min_gyro_x, hw.gyro.x);
+			ret.min_gyro_y = min(ret.min_gyro_y, hw.gyro.y);
+			ret.min_gyro_z = min(ret.min_gyro_z, hw.gyro.z);
 
 			ret.gyro_x = hw.gyro.x;
 			ret.gyro_y = hw.gyro.y;
@@ -984,15 +1055,23 @@ IMU_loop:
 				someData.accel_x, someData.accel_y, someData.accel_z,
 				someData.gyro_x,  someData.gyro_y, someData.gyro_z);
 */
-
-			sprintf(msg, "%6d x=[ %.1f %.1f %.1f ] y=[ %.1f %.1f %.1f ] z=[ %.1f %.1f %.1f ]\n",
-				micros() - start_time,
+			uint32_t diffTime = micros() - start_time;
+			
+			sprintf(msg, "ACCEL %6d x=[ %.2f %.2f %.2f ] y=[ %.2f %.2f %.2f ] z=[ %.2f %.2f %.2f ]\n",
+				diffTime,
 				someData.min_accel_x, someData.accel_x, someData.max_accel_x,
 				someData.min_accel_y, someData.accel_y, someData.max_accel_y,
 				someData.min_accel_z, someData.accel_z, someData.max_accel_z);
 
 			Serial.print(msg);
 
+			sprintf(msg, "GYRO  %6d X=[ %.2f %.2f %.2f ] Y=[ %.2f %.2f %.2f ] Z=[ %.2f %.2f %.2f ]\n\n",
+				diffTime,
+				someData.min_gyro_x, someData.gyro_x, someData.max_gyro_x,
+				someData.min_gyro_y, someData.gyro_y, someData.max_gyro_y,
+				someData.min_gyro_z, someData.gyro_z, someData.max_gyro_z);
+
+			Serial.print(msg);
 			flightRecorder[flightIndex].deltaUs = micros() - start_time;
 			flightRecorder[flightIndex].accel_m = magACC;
 
