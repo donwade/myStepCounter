@@ -112,6 +112,10 @@ typedef class idata
 	int16_t min_gyro_y;
 	int16_t min_gyro_z;
 
+	int32_t cross_gyro_xy;
+	int32_t cross_gyro_yz;
+	int32_t cross_gyro_zx;
+
 };
 
 static int flightIndex = 0;
@@ -752,11 +756,11 @@ void setup(void)
     	M5_LOGW("Loading data found NVS ... skipping cal");
     }
     else
+*/
     {
     	M5_LOGW("Nothing found in NVS");
         startCalibration();
     }
-*/
 
 
 
@@ -914,9 +918,10 @@ RFS125 262.144
 
 bool getImuData(idata &ret)
 {
+
 	auto bNewImuData = M5.Imu.update();
-	util<float> helper;
-	static uint8_t warmup = 100;
+ 	static uint8_t warmup = 100;
+	char msg[200];
 	
 	if (bNewImuData)
 	{
@@ -956,14 +961,6 @@ bool getImuData(idata &ret)
 			ret.iArray[4] = M5.Imu.getRawData(1);
 			ret.iArray[5] = M5.Imu.getRawData(2);
 
-			/*
-			for (int i = 0; i < 6; i++)
-			{
- 				ret.iArray[i] = (i>2) ? 55 + i : 90 + i;
- 			}
-			*/
-			
-			char msg[200];
 /*			
 			
 			sprintf(msg, "RAW = %5d %5d %5d %5d %5d %5d\n", ret.iArray[0], ret.iArray[1], ret.iArray[2], ret.iArray[3], ret.iArray[4], ret.iArray[5]);
@@ -999,6 +996,16 @@ bool getImuData(idata &ret)
 			ret.min_gyro_x = min(ret.min_gyro_x, ret.gyro_x);
 			ret.min_gyro_y = min(ret.min_gyro_y, ret.gyro_y);
 			ret.min_gyro_z = min(ret.min_gyro_z, ret.gyro_z);
+
+			ret.cross_gyro_xy = sqrt((int32_t)ret.gyro_x * (int32_t)ret.gyro_x + (int32_t)ret.gyro_y * (int32_t)ret.gyro_y);
+			ret.cross_gyro_yz = sqrt((int32_t)ret.gyro_y * (int32_t)ret.gyro_y + (int32_t)ret.gyro_z * (int32_t)ret.gyro_z);
+			ret.cross_gyro_zx = sqrt((int32_t)ret.gyro_z * (int32_t)ret.gyro_z + (int32_t)ret.gyro_x * (int32_t)ret.gyro_x);
+
+			sprintf(msg, "cross xy= %5d yz = %5d zx = %5d\n", 
+					ret.cross_gyro_xy, ret.cross_gyro_yz, ret.cross_gyro_zx);
+				
+			Serial.printf("%s", msg);
+
 /*
 			sprintf(msg, "A1  x=[ %5d %5d %5d ] y=[ %5d %5d %5d ] z=[ %5d %5d %5d ] \n", 
 				ret.min_accel_x, ret.daccel_x, ret.max_accel_x,
