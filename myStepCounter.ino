@@ -13,6 +13,10 @@
 #include "sd-logger.h"
 #include "pretty.h"
 
+#include <SdFat.h>
+extern SdFat sd;
+
+
 
 #define LINE Serial.printf("%s:%d \n", __FUNCTION__, __LINE__);
 
@@ -21,6 +25,10 @@
 #define RECORDING_RAW 	1
 #define PLAYBACK  	0
 #define LIVE        0
+
+#define DEBUG_IMU_READ 0
+#define ENABLE_CAPTURE_2SD 1
+
 
 #define DEFAULT_VOLUME 80
 #define QUIET_VOLUME   30
@@ -215,7 +223,6 @@ static constexpr const uint32_t color_tbl[18] =
 };
 
 //--------------------------------------------------------------------------------
-
 #define BMI_270 1  // m5 core2
 
 #if BMI_270
@@ -342,7 +349,7 @@ void drawImuStats(const window_t& r, idata &imuData)
 
 void startCalibration(void)
 {
-	uint8_t waitS = 15;
+	uint8_t waitS = 5;
  	Serial.printf("start calibration ... depth = %d of 255\n", calDepth);
 
     M5.Imu.setCalibration(calDepth,
@@ -548,7 +555,7 @@ uint32_t flushRecorder(void)
 	}
 	else
 	{
-		Serial.println("why did I fail");
+		Serial.println("hfile handle is null");
 	}
 	return ret;
 }
@@ -561,18 +568,11 @@ void powerdownSave(void)
 	Serial.printf("%s nothing to do in PLAYBACK\n", __FUNCTION__);
 	return;
 #endif
-	flushRecorder();
-
 	Serial.println(FG_CYAN "closing all files before shutdown" FG_DONE);
 
-	// flight recorder closed.
-	hFile.close();
+	rotateLogs("powerdownSave");
 
-	rotateLogs();
-
-	listDir(SD, "/", 2);
 	Serial.println("bye");
-	delay(2000);
 }
 
 //-----------------------------------------------------
@@ -584,39 +584,36 @@ void quickSave(void)
 	Serial.printf("%s nothing to do in PLAYBACK\n", __FUNCTION__);
 	return;
 #endif
-	flushRecorder();
 
-	Serial.println(FG_CYAN "closing all files before shutdown" FG_DONE);
+	Serial.printf(FG_CYAN "closing all files before shutdown\n" FG_DONE);
 
-	// flight recorder closed.
-	hFile.close();
-	rotateLogs();
-
-	listDir(SD, "/", 2);
-
-	// this is not a power down.
-	// reopen the flight recorder.
-
-	hFile = SD.open(FLIGHT_LOG, FILE_WRITE);
-	Serial.println ("opening for write " FLIGHT_LOG);
-	bytesInFlightRecorder = 0;
-
-	// return and resume logging into a new flight log
+	rotateLogs("quickSave");
 }
 
-
-void rotateLogs(void)
+void rotateLogs(char *msg)
 {
-		listDir(SD, "/", 2);
+	Serial.printf("------- rotateLogs called from %s\n", msg);
+
+	flushRecorder();
+	
+	// List recursively with file sizes and dates
+	sd.ls(&Serial, "/", LS_R | LS_SIZE | LS_DATE);
+
+	
+	listDir(SD, "/", 2);
 
 #if PLAYBACK
-		Serial.printf("%s nothing to do in PLAYBACK\n", __FUNCTION__);
-		return;
+	Serial.printf("%s nothing to do in PLAYBACK\n", __FUNCTION__);
+	return;
 #endif
 
+	// cannot move or rename any open file
+	if (hFile) hFile.close();
+	
 	bool bExist = SD.exists(FLIGHT_LOG);
-	if (bExist)
+	if (bExist && bytesInFlightRecorder )
 	{
+		Serial.printf("moving files (byte count =%d\n", bytesInFlightRecorder);
 		// hold 5 versions on SD card if flight recorder was written.
 		deleteFile(SD, BACKUP5);
 		renameFile(SD, BACKUP4, BACKUP5);
@@ -624,17 +621,34 @@ void rotateLogs(void)
 		renameFile(SD, BACKUP2, BACKUP3);
 		renameFile(SD, BACKUP1, BACKUP2);
 		renameFile(SD, FLIGHT_LOG, BACKUP1);
-
+		Serial.printf("%s moved into %s\n", FLIGHT_LOG, BACKUP1);
+		
 		listDir(SD, "/", 2);
 	}
 	else
 	{
-		Serial.println (FLIGHT_LOG " does not exist. No rotate");
+		Serial.println (FLIGHT_LOG " does not exist or no data written. No rotate");
 	}
+
+	hFile = SD.open(FLIGHT_LOG, FILE_WRITE);
+	if (hFile)
+	{
+		Serial.printf ("opening %s for writing ... pass\n" FLIGHT_LOG);
+		bytesInFlightRecorder = 0;
+	}
+	else
+	{
+		Serial.printf ("FAILED to open %s ... STOPPING\n", FLIGHT_LOG);
+		delay(-1);
+	}
+
+	delay(10000);
 }
 
-
-
+void rotateLogs()
+{
+	rotateLogs("from callback");
+}
 //-----------------------------------------------------
 
 void setup(void)
@@ -657,7 +671,8 @@ void setup(void)
 
 	_setup_M5();
 
-	setup_SD();
+	// now sd card can be brought up
+	_setup_SD(true );	// request format
 
     const char *name;
     auto imu_type = M5.Imu.getType();
@@ -797,21 +812,21 @@ void setup(void)
 
 #endif
 
-#if RECORDING
-	deleteFile(SD, "/bench.dat");
-
-	rotateLogs();
-
-
-	hFile = SD.open(FLIGHT_LOG, FILE_WRITE);
-	Serial.println ("opening for write " FLIGHT_LOG);
-	bytesInFlightRecorder = 0;
-
+#if RECORDING || RECORDING_RAW
+	#if ENABLE_CAPTURE_2SD
+		deleteFile(SD, "/bench.dat");
+		rotateLogs("setup");
+		hFile = SD.open(FLIGHT_LOG, FILE_WRITE);
+		Serial.println ("opening for write " FLIGHT_LOG);
+		bytesInFlightRecorder = 0;
+		
+	#endif
+#endif
+	
 	setLongPressCB(powerdownSave);
 
-	setShortPressCB(startCalibration);
+	setShortPressCB(rotateLogs);
 
- #endif
 
 
 }
@@ -1001,12 +1016,11 @@ bool getImuData(idata &ret)
 			ret.cross_gyro_yz = sqrt((int32_t)ret.gyro_y * (int32_t)ret.gyro_y + (int32_t)ret.gyro_z * (int32_t)ret.gyro_z);
 			ret.cross_gyro_zx = sqrt((int32_t)ret.gyro_z * (int32_t)ret.gyro_z + (int32_t)ret.gyro_x * (int32_t)ret.gyro_x);
 
+#if DEBUG_IMU_READ
 			sprintf(msg, "cross xy= %5d yz = %5d zx = %5d\n", 
 					ret.cross_gyro_xy, ret.cross_gyro_yz, ret.cross_gyro_zx);
 				
 			Serial.printf("%s", msg);
-
-/*
 			sprintf(msg, "A1  x=[ %5d %5d %5d ] y=[ %5d %5d %5d ] z=[ %5d %5d %5d ] \n", 
 				ret.min_accel_x, ret.daccel_x, ret.max_accel_x,
 				ret.min_accel_y, ret.accel_y, ret.max_accel_y,
@@ -1021,7 +1035,7 @@ bool getImuData(idata &ret)
 			Serial.printf("%s", msg);
 
 			delay(1000);
-*/
+#endif
 
 			return true;
 	}
@@ -1053,6 +1067,8 @@ void loop(void)
 
 	bool bDecide = false;
 
+	_loop_ota();
+
 	//readPowerButton();
 	loop_onPwrDn();
 
@@ -1068,7 +1084,6 @@ void loop(void)
     #define KEEP_CTR 300   // keep next N samples after accel goes quiet.
     static uint8_t keepRecordingCtr = 0;
 
-	_loop_ota();
 
     // To update the IMU value, use M5.Imu.update.
     // If a new value is obtained, the return value is non-zero.
@@ -1124,6 +1139,7 @@ IMU_loop:
 			flightRecorder[flightIndex].gyro_x = someData.gyro_x;
 			flightRecorder[flightIndex].gyro_y = someData.gyro_y;
 			flightRecorder[flightIndex].gyro_z = someData.gyro_z;
+			
 			flightIndex++;
 
 			if (flightIndex == FLIGHT_LEN)
@@ -1139,7 +1155,7 @@ IMU_loop:
 				/////M5.Speaker.setVolume(QUIET_VOLUME);
 				/////M5.Speaker.tone(2000, 50);
 
-				#if 0
+				#if ENABLE_CAPTURE_2SD
 					bytesNotSavedYet += hFile.write((uint8_t *) flightRecorder, sizeof(flightRecorder));
 					bytesInFlightRecorder += sizeof(flightRecorder);
 				#else
@@ -1149,8 +1165,8 @@ IMU_loop:
 				// do I have to worry about packing?
 				assert( sizeof(flightRecorder) == (FLIGHT_LEN * sizeof(oneEntry)));
 
- 				//Serial.printf("dump recorder size = %d \n\n", bytesInFlightRecorder);
-
+ 				Serial.printf("dump recorder size = %d \n\n", bytesInFlightRecorder);
+				delay(2000);
 				flightIndex = 0;
 
 				/////M5.Speaker.setVolume(DEFAULT_VOLUME);
